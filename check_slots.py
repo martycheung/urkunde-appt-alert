@@ -18,7 +18,7 @@ HEADERS = {
 }
 
 def send_telegram_alert(dates):
-    url = f"https://telegram.org/{TELEGRAM_TOKEN}/sendMessage"
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     message = (
         f"🚨 <b>Earlier KVR Urkunde Slot Found!</b>\n\n"
         f"<b>Dates:</b> {', '.join(dates)}\n\n"
