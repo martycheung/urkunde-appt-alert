@@ -9,7 +9,7 @@ BASE_API_URL = os.environ.get("BASE_API_URL")
 BOOKING_URL = os.environ.get("BOOKING_URL", "https://muenchen.de")
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
-TARGET_BEFORE_DATE = os.environ.get("TARGET_BEFORE_DATE", "2027-02-09")
+TARGET_BEFORE_DATE = os.environ.get("TARGET_BEFORE_DATE", "2027-01-27")
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
