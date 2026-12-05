@@ -4,27 +4,17 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import requests
 
-# Loaded from GitHub Secrets
-BOOKING_URL = os.environ.get("BOOKING_URL", "https://muenchen.de/einbuergerung-termin")
+# Loaded securely from GitHub Repository Secrets
+BASE_API_URL = os.environ.get("BASE_API_URL")
+BOOKING_URL = os.environ.get("BOOKING_URL", "https://muenchen.de")
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
-TARGET_BEFORE_DATE = os.environ.get("TARGET_BEFORE_DATE", "2027-02-12")
-
-current_date = datetime.now()
-start_date = current_date.strftime("%Y-%m-%d")
-end_date = (current_date + timedelta(days=180)).strftime("%Y-%m-%d")
-
-API_URL = (
-    f"https://www48.muenchen.de/buergeransicht/api/citizen/available-calendar/"
-    f"?startDate={start_date}&endDate={end_date}"
-    f"&officeIds=10471&serviceIds=1071907&serviceCounts=1"
-    f"&slotsStartDate={start_date}&slotsEndDate={start_date}"
-)
+TARGET_BEFORE_DATE = os.environ.get("TARGET_BEFORE_DATE", "2027-02-09")
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
-    "Referer": "https://www48.muenchen.de/buergeransicht/"
+    "Referer": "https://muenchen.de"
 }
 
 def send_telegram_alert(dates):
@@ -48,18 +38,30 @@ def send_telegram_alert(dates):
         print(f"Failed to send Telegram alert: {e}")
 
 def main():
-    if not all([TELEGRAM_TOKEN, TELEGRAM_CHAT_ID]):
-        print("Missing TELEGRAM_TOKEN or TELEGRAM_CHAT_ID in GitHub Secrets.")
+    if not all([BASE_API_URL, TELEGRAM_TOKEN, TELEGRAM_CHAT_ID]):
+        print("Missing required environment variables. Check GitHub Secrets.")
         sys.exit(1)
+
+    # Dynamic 6-month search window starting from today in Munich
+    munich_now = datetime.now(ZoneInfo("Europe/Berlin"))
+    start_date = munich_now.strftime("%Y-%m-%d")
+    end_date = (munich_now + timedelta(days=180)).strftime("%Y-%m-%d")
+
+    api_url = (
+        f"{BASE_API_URL}"
+        f"?startDate={start_date}&endDate={end_date}"
+        f"&officeIds=10471&serviceIds=1071907&serviceCounts=1"
+        f"&slotsStartDate={start_date}&slotsEndDate={start_date}"
+    )
 
     session = requests.Session()
     session.headers.update(HEADERS)
 
     try:
         # Initialize session cookie on the citizen portal
-        session.get("https://www48.muenchen.de/buergeransicht/", timeout=15)
+        session.get("https://muenchen.de", timeout=15)
 
-        response = session.get(API_URL, timeout=15)
+        response = session.get(api_url, timeout=15)
         print(f"HTTP Status: {response.status_code}")
 
         if response.status_code == 200:
