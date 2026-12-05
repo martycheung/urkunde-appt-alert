@@ -27,5 +27,5 @@ jobs:
           BOOKING_URL: ${{ secrets.BOOKING_URL }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TARGET_BEFORE_DATE: ${{ secrets.TARGET_BEFORE_DATE }}
+          TARGET_BEFORE_DATE: ${{ vars.TARGET_BEFORE_DATE }}
         run: python check_slots.py
