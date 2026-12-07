@@ -62,6 +62,8 @@ class AppointmentTarget:
     :type booking_url: str
     :param captcha_required: Whether the target needs a runtime CAPTCHA token
     :type captcha_required: bool
+    :param enabled: Whether this target is actively checked
+    :type enabled: bool
     :raises ValueError: If service and quantity counts differ
     """
 
@@ -71,6 +73,7 @@ class AppointmentTarget:
     service_counts: tuple[int, ...]
     booking_url: str
     captcha_required: bool = False
+    enabled: bool = True
 
     def __post_init__(self) -> None:
         """Validate that every service has a corresponding quantity."""
@@ -93,6 +96,7 @@ APPOINTMENT_TARGETS = (
         service_counts=(1, 1),
         booking_url=BOOKING_URL_ID_PASSPORT,
         captcha_required=True,
+        enabled=False,
     ),
 )
 
@@ -467,6 +471,9 @@ def main() -> None:
         session.get("https://stadt.muenchen.de", timeout=15)
 
         for target in APPOINTMENT_TARGETS:
+            if not target.enabled:
+                print(f"Skipping {target.name}: alert is disabled.")
+                continue
             captcha_token: str | None = None
             if target.captcha_required:
                 try:

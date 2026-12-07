@@ -15,7 +15,7 @@ from check_slots import (
 
 
 def test_appointment_targets_include_personalausweis_service() -> None:
-    """Configure the new combined service alongside KVR Urkunde."""
+    """Configure the combined service as disabled alongside KVR Urkunde."""
     target = next(
         target for target in APPOINTMENT_TARGETS if target.captcha_required
     )
@@ -25,6 +25,7 @@ def test_appointment_targets_include_personalausweis_service() -> None:
     assert target.service_ids == (1063441, 1063453)
     assert target.service_counts == (1, 1)
     assert target.booking_url.endswith("#/services/1063441")
+    assert target.enabled is False
 
 
 def test_build_api_url_preserves_services_counts_and_captcha() -> None:
@@ -222,7 +223,7 @@ def test_alt_solver_verify_captcha_raises_on_invalid_response() -> None:
 def test_main_solves_captcha_only_for_captcha_required_targets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Solve and verify ALTCHA only when target.captcha_required is True."""
+    """Solve and verify ALTCHA only when enabled target needs CAPTCHA."""
     monkeypatch.setattr(
         check_slots, "BASE_API_URL", "https://example.test/slots"
     )
@@ -233,6 +234,28 @@ def test_main_solves_captcha_only_for_captcha_required_targets(
     )
     monkeypatch.setattr(
         check_slots, "CAPTCHA_VERIFY_URL", "https://example.test/verify"
+    )
+    monkeypatch.setattr(
+        check_slots,
+        "APPOINTMENT_TARGETS",
+        (
+            AppointmentTarget(
+                name="KVR Urkunde",
+                office_ids=(10471,),
+                service_ids=(1071907,),
+                service_counts=(1,),
+                booking_url="https://muenchen.de",
+            ),
+            AppointmentTarget(
+                name="Personalausweis and Reisepass",
+                office_ids=(10502,),
+                service_ids=(1063441, 1063453),
+                service_counts=(1, 1),
+                booking_url="https://muenchen.de",
+                captcha_required=True,
+                enabled=True,
+            ),
+        ),
     )
 
     mock_session = MagicMock()
@@ -269,6 +292,35 @@ def test_main_solves_captcha_only_for_captcha_required_targets(
     assert "captchaToken=verified-token" in called_urls[2]
 
 
+def test_main_skips_disabled_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Skip disabled targets without solving CAPTCHA or calling slot API."""
+    monkeypatch.setattr(
+        check_slots, "BASE_API_URL", "https://example.test/slots"
+    )
+    monkeypatch.setattr(check_slots, "TELEGRAM_TOKEN", "tg-token")
+    monkeypatch.setattr(check_slots, "TELEGRAM_CHAT_ID", "chat-id")
+
+    mock_session = MagicMock()
+    slot_response = MagicMock()
+    slot_response.status_code = 200
+    slot_response.json.return_value = {"availableDays": []}
+    mock_session.get.return_value = slot_response
+
+    with (
+        patch("check_slots.requests.Session", return_value=mock_session),
+        patch.object(AltSolver, "get_captcha") as mock_get_captcha,
+    ):
+        check_slots.main()
+
+    mock_get_captcha.assert_not_called()
+    called_urls = [call.args[0] for call in mock_session.get.call_args_list]
+    assert len(called_urls) == 2
+    assert called_urls[0] == "https://stadt.muenchen.de"
+    assert "officeIds=10471" in called_urls[1]
+
+
 def test_main_skips_target_when_captcha_cannot_be_solved(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -278,6 +330,28 @@ def test_main_skips_target_when_captcha_cannot_be_solved(
     )
     monkeypatch.setattr(check_slots, "TELEGRAM_TOKEN", "tg-token")
     monkeypatch.setattr(check_slots, "TELEGRAM_CHAT_ID", "chat-id")
+    monkeypatch.setattr(
+        check_slots,
+        "APPOINTMENT_TARGETS",
+        (
+            AppointmentTarget(
+                name="KVR Urkunde",
+                office_ids=(10471,),
+                service_ids=(1071907,),
+                service_counts=(1,),
+                booking_url="https://muenchen.de",
+            ),
+            AppointmentTarget(
+                name="Personalausweis and Reisepass",
+                office_ids=(10502,),
+                service_ids=(1063441, 1063453),
+                service_counts=(1, 1),
+                booking_url="https://muenchen.de",
+                captcha_required=True,
+                enabled=True,
+            ),
+        ),
+    )
 
     mock_session = MagicMock()
     slot_response = MagicMock()
