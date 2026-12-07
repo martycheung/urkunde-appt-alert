@@ -150,10 +150,79 @@ def test_alt_solver_get_captcha_raises_on_non_200() -> None:
         solver.get_captcha("https://example.test/captcha")
 
 
+def test_alt_solver_solve_captcha_v2_finds_valid_solution() -> None:
+    """Solve an ALTCHA v2 challenge and return a Base64-encoded payload."""
+    solver = AltSolver()
+    captcha = {
+        "parameters": {
+            "algorithm": "SHA-256",
+            "nonce": "01020304",
+            "salt": "05060708",
+            "cost": 2,
+            "keyLength": 32,
+            "keyPrefix": "0",
+        },
+        "signature": "sig-v2",
+    }
+
+    encoded = solver.solve_captcha(captcha)
+
+    assert encoded is not None
+    decoded = json.loads(base64.b64decode(encoded).decode("utf-8"))
+    assert decoded["challenge"] == captcha
+    solution = decoded["solution"]
+    assert isinstance(solution["counter"], int)
+    assert solution["derivedKey"].startswith("0")
+    assert isinstance(solution["time"], int)
+    assert solution["time"] >= 0
+
+
+def test_alt_solver_verify_captcha_returns_token() -> None:
+    """POST the solved payload to the verify endpoint and return the token."""
+    mock_session = MagicMock()
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "meta": {"success": True},
+        "data": {"valid": True},
+        "token": "verified-token",
+    }
+    mock_session.post.return_value = mock_response
+
+    solver = AltSolver(session=mock_session)
+    token = solver.verify_captcha(
+        "https://example.test/verify", "encoded-payload", timeout=15
+    )
+
+    assert token == "verified-token"
+    mock_session.post.assert_called_once_with(
+        "https://example.test/verify",
+        json={"payload": "encoded-payload"},
+        timeout=15,
+    )
+
+
+def test_alt_solver_verify_captcha_raises_on_invalid_response() -> None:
+    """Raise RuntimeError when verification does not succeed."""
+    mock_session = MagicMock()
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "meta": {"success": False},
+        "data": {"valid": False},
+    }
+    mock_session.post.return_value = mock_response
+
+    solver = AltSolver(session=mock_session)
+
+    with pytest.raises(RuntimeError, match="verification failed"):
+        solver.verify_captcha("https://example.test/verify", "encoded-payload")
+
+
 def test_main_solves_captcha_only_for_captcha_required_targets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Solve ALTCHA dynamically only when target.captcha_required is True."""
+    """Solve and verify ALTCHA only when target.captcha_required is True."""
     monkeypatch.setattr(
         check_slots, "BASE_API_URL", "https://example.test/slots"
     )
@@ -161,6 +230,9 @@ def test_main_solves_captcha_only_for_captcha_required_targets(
     monkeypatch.setattr(check_slots, "TELEGRAM_CHAT_ID", "chat-id")
     monkeypatch.setattr(
         check_slots, "CAPTCHA_API_URL", "https://example.test/captcha"
+    )
+    monkeypatch.setattr(
+        check_slots, "CAPTCHA_VERIFY_URL", "https://example.test/verify"
     )
 
     mock_session = MagicMock()
@@ -172,23 +244,29 @@ def test_main_solves_captcha_only_for_captcha_required_targets(
     with (
         patch("check_slots.requests.Session", return_value=mock_session),
         patch.object(
-            AltSolver, "get_captcha", return_value={"challenge": "c"}
+            AltSolver, "get_captcha", return_value={"parameters": {}}
         ) as mock_get_captcha,
         patch.object(
-            AltSolver, "solve_captcha", return_value="solved-token"
+            AltSolver, "solve_captcha", return_value="solved-payload"
         ) as mock_solve_captcha,
+        patch.object(
+            AltSolver, "verify_captcha", return_value="verified-token"
+        ) as mock_verify_captcha,
     ):
         check_slots.main()
 
     mock_get_captcha.assert_called_once_with(
         "https://example.test/captcha", timeout=15
     )
-    mock_solve_captcha.assert_called_once_with({"challenge": "c"})
+    mock_solve_captcha.assert_called_once_with({"parameters": {}})
+    mock_verify_captcha.assert_called_once_with(
+        "https://example.test/verify", "solved-payload", timeout=15
+    )
 
     called_urls = [call.args[0] for call in mock_session.get.call_args_list]
     assert called_urls[0] == "https://stadt.muenchen.de"
     assert "captchaToken=" not in called_urls[1]
-    assert "captchaToken=solved-token" in called_urls[2]
+    assert "captchaToken=verified-token" in called_urls[2]
 
 
 def test_main_skips_target_when_captcha_cannot_be_solved(

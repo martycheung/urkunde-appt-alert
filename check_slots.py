@@ -26,7 +26,11 @@ TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 TARGET_BEFORE_DATE = os.environ.get("TARGET_BEFORE_DATE", "2027-01-27")
 CAPTCHA_API_URL = os.environ.get(
     "CAPTCHA_API_URL",
-    "https://www48.muenchen.de/buergeransicht/api/citizen/captcha-details/",
+    "https://www48.muenchen.de/buergeransicht/api/citizen/captcha-challenge/",
+)
+CAPTCHA_VERIFY_URL = os.environ.get(
+    "CAPTCHA_VERIFY_URL",
+    "https://www48.muenchen.de/buergeransicht/api/citizen/captcha-verify/",
 )
 
 HEADERS = {
@@ -261,20 +265,115 @@ class AltSolver:
         raw = json.dumps(solution, separators=(",", ":")).encode("utf-8")
         return base64.b64encode(raw).decode("utf-8")
 
+    def derive_key_v2(
+        self,
+        parameters: dict[str, Any],
+        salt: bytes,
+        password: bytes,
+    ) -> bytes:
+        """Derive a candidate key for an ALTCHA v2 challenge.
+
+        Supports ``PBKDF2/SHA-*`` using ``hashlib.pbkdf2_hmac`` as well as
+        iterated ``SHA-256``/``SHA-384``/``SHA-512`` hashing over
+        ``salt + password`` repeated ``max(1, cost)`` times, truncated to
+        ``keyLength`` bytes.
+
+        :param parameters: ALTCHA v2 challenge parameter dictionary
+        :type parameters: dict[str, Any]
+        :param salt: Decoded salt bytes
+        :type salt: bytes
+        :param password: Nonce concatenated with big-endian uint32 counter
+        :type password: bytes
+        :return: Derived key bytes of length ``keyLength``
+        :rtype: bytes
+        """
+        algorithm: str = parameters["algorithm"]
+        cost = max(1, int(parameters.get("cost", 1)))
+        key_length = int(parameters.get("keyLength", 32))
+
+        if algorithm.startswith("PBKDF2/"):
+            hash_name = algorithm.split("/", 1)[1].lower().replace("-", "")
+            return hashlib.pbkdf2_hmac(
+                hash_name, password, salt, cost, dklen=key_length
+            )
+
+        hash_name = algorithm.lower().replace("-", "")
+        derived = salt + password
+        for _ in range(cost):
+            derived = hashlib.new(hash_name, derived).digest()
+        return derived[:key_length]
+
+    def solve_captcha_v2(
+        self,
+        captcha: dict[str, Any],
+        timeout: float = 90.0,
+    ) -> str | None:
+        """Solve an ALTCHA v2 proof-of-work challenge.
+
+        Iterates an incrementing big-endian uint32 counter appended to the
+        decoded nonce, derives keys with :meth:`derive_key_v2`, and returns
+        the Base64-encoded JSON payload once a derived key matches
+        ``keyPrefix`` or ``None`` if ``timeout`` seconds elapse.
+
+        :param captcha: Challenge dictionary with ``parameters`` and
+            ``signature``
+        :type captcha: dict[str, Any]
+        :param timeout: Maximum solve duration in seconds
+        :type timeout: float
+        :return: Base64-encoded solution payload, or ``None`` on timeout
+        :rtype: str or None
+        """
+        parameters: dict[str, Any] = captcha["parameters"]
+        nonce_bytes = bytes.fromhex(parameters["nonce"])
+        salt_bytes = bytes.fromhex(parameters["salt"])
+        key_prefix = str(parameters["keyPrefix"]).lower()
+
+        start_time = time.perf_counter()
+        counter = 0
+
+        while True:
+            elapsed = time.perf_counter() - start_time
+            if counter % 10 == 0 and elapsed > timeout:
+                return None
+
+            password = nonce_bytes + counter.to_bytes(4, "big")
+            derived_hex = self.derive_key_v2(
+                parameters, salt_bytes, password
+            ).hex()
+
+            if derived_hex.startswith(key_prefix):
+                elapsed_ms = int((time.perf_counter() - start_time) * 1000)
+                payload = {
+                    "challenge": {
+                        "parameters": parameters,
+                        "signature": captcha["signature"],
+                    },
+                    "solution": {
+                        "counter": counter,
+                        "derivedKey": derived_hex,
+                        "time": elapsed_ms,
+                    },
+                }
+                return self.encode_solution(payload)
+
+            counter += 1
+
     def solve_captcha(self, captcha: dict[str, Any]) -> str | None:
-        """Brute-force the proof-of-work number for an ALTCHA challenge.
+        """Brute-force the proof-of-work solution for an ALTCHA challenge.
 
-        Iterates from ``0`` through ``captcha["maxnumber"]`` inclusive, hashing
-        ``salt + number`` with the requested algorithm until the digest matches
-        ``captcha["challenge"]``. Returns the Base64-encoded solution payload
-        or ``None`` if no matching number is found.
+        Dispatches to :meth:`solve_captcha_v2` when ``captcha`` contains a
+        ``parameters`` mapping (ALTCHA v2). Otherwise solves an ALTCHA v1
+        challenge by iterating from ``0`` through ``captcha["maxnumber"]``
+        inclusive until ``hash(salt + number)`` equals ``challenge``.
 
-        :param captcha: Challenge dictionary with ``algorithm``, ``challenge``,
-            ``signature``, ``salt``, and ``maxnumber``
+        :param captcha: ALTCHA v1 or v2 challenge dictionary
         :type captcha: dict[str, Any]
         :return: Base64-encoded solution string, or ``None`` if unsolved
         :rtype: str or None
         """
+        if "parameters" in captcha:
+            return self.solve_captcha_v2(captcha)
+
         algorithm: str = captcha["algorithm"]
         challenge: str = captcha["challenge"]
         signature: str = captcha["signature"]
@@ -299,6 +398,50 @@ class AltSolver:
                 return self.encode_solution(solution)
 
         return None
+
+    def verify_captcha(
+        self,
+        verify_url: str,
+        payload: str,
+        **kwargs: Any,
+    ) -> str:
+        """Exchange a solved ALTCHA payload for a server-verified token.
+
+        Sends an HTTP POST request with ``{"payload": payload}`` to
+        ``verify_url``, checks for HTTP 200 as well as ``meta.success`` and
+        ``data.valid`` flags, and returns the issued ``token``.
+
+        :param verify_url: Endpoint URL that verifies the solved payload
+        :type verify_url: str
+        :param payload: Base64-encoded ALTCHA solution payload
+        :type payload: str
+        :param kwargs: Optional keyword arguments forwarded to the POST request
+        :type kwargs: Any
+        :return: Verified CAPTCHA token string
+        :rtype: str
+        :raises RuntimeError: If verification fails or no token is returned
+        """
+        poster = (
+            self.session.post if self.session is not None else requests.post
+        )
+        response = poster(verify_url, json={"payload": payload}, **kwargs)
+
+        if response.status_code != 200:
+            raise RuntimeError(
+                "CAPTCHA verify API returned non-200 status code: "
+                f"{response.status_code}"
+            )
+
+        body: dict[str, Any] = response.json()
+        is_valid = (
+            body.get("meta", {}).get("success") is True
+            and body.get("data", {}).get("valid") is True
+        )
+        token = body.get("token")
+        if not is_valid or not token:
+            raise RuntimeError("CAPTCHA verification failed")
+
+        return str(token)
 
 
 def main() -> None:
@@ -328,12 +471,17 @@ def main() -> None:
             if target.captcha_required:
                 try:
                     captcha = solver.get_captcha(CAPTCHA_API_URL, timeout=15)
+                    solved_payload = solver.solve_captcha(captcha)
+                    if not solved_payload:
+                        print(
+                            f"Skipping {target.name}: failed to solve CAPTCHA."
+                        )
+                        continue
+                    captcha_token = solver.verify_captcha(
+                        CAPTCHA_VERIFY_URL, solved_payload, timeout=15
+                    )
                 except RuntimeError as error:
                     print(f"Skipping {target.name}: {error}")
-                    continue
-                captcha_token = solver.solve_captcha(captcha)
-                if not captcha_token:
-                    print(f"Skipping {target.name}: failed to solve CAPTCHA.")
                     continue
             api_url = build_api_url(
                 BASE_API_URL,
