@@ -1,4 +1,17 @@
-from check_slots import APPOINTMENT_TARGETS, AppointmentTarget, build_api_url
+import base64
+import hashlib
+import json
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+import check_slots
+from check_slots import (
+    APPOINTMENT_TARGETS,
+    AltSolver,
+    AppointmentTarget,
+    build_api_url,
+)
 
 
 def test_appointment_targets_include_personalausweis_service() -> None:
@@ -43,3 +56,167 @@ def test_build_api_url_preserves_services_counts_and_captcha() -> None:
         "&serviceCounts=1%2C1&captchaToken=captcha-value"
         "&slotsStartDate=2026-12-07&slotsEndDate=2026-12-07"
     )
+
+
+def test_alt_solver_hash_challenge_computes_expected_digest() -> None:
+    """Compute hex digest matching SHA-256 of salt concatenated with number."""
+    solver = AltSolver()
+    expected = hashlib.sha256(b"test-salt42").hexdigest()
+
+    actual = solver.hash_challenge("test-salt", 42, "SHA-256")
+
+    assert actual == expected
+
+
+def test_alt_solver_encode_solution_returns_compact_base64_json() -> None:
+    """Base64-encode a compact JSON payload with no extra whitespace."""
+    solver = AltSolver()
+    payload = {"number": 7, "salt": "abc"}
+
+    encoded = solver.encode_solution(payload)
+    decoded_raw = base64.b64decode(encoded).decode("utf-8")
+
+    assert decoded_raw == '{"number":7,"salt":"abc"}'
+
+
+def test_alt_solver_solve_captcha_finds_valid_solution() -> None:
+    """Solve an ALTCHA challenge and return a valid Base64-encoded token."""
+    solver = AltSolver()
+    salt = "my-salt"
+    secret_number = 37
+    challenge = hashlib.sha256(f"{salt}{secret_number}".encode()).hexdigest()
+    captcha = {
+        "algorithm": "SHA-256",
+        "challenge": challenge,
+        "salt": salt,
+        "signature": "sig-123",
+        "maxnumber": 100,
+    }
+
+    token = solver.solve_captcha(captcha)
+
+    assert token is not None
+    decoded = json.loads(base64.b64decode(token).decode("utf-8"))
+    assert decoded["algorithm"] == "SHA-256"
+    assert decoded["challenge"] == challenge
+    assert decoded["number"] == secret_number
+    assert decoded["salt"] == salt
+    assert decoded["signature"] == "sig-123"
+    assert isinstance(decoded["took"], int)
+    assert decoded["took"] >= 0
+
+
+def test_alt_solver_solve_captcha_returns_none_when_unsolved() -> None:
+    """Return None when no number up to maxnumber matches the challenge."""
+    solver = AltSolver()
+    captcha = {
+        "algorithm": "SHA-256",
+        "challenge": "0" * 64,
+        "salt": "salt",
+        "signature": "sig",
+        "maxnumber": 10,
+    }
+
+    assert solver.solve_captcha(captcha) is None
+
+
+def test_alt_solver_get_captcha_returns_json_on_200() -> None:
+    """Fetch and return the challenge JSON when the endpoint returns 200."""
+    mock_session = MagicMock()
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {"challenge": "abc"}
+    mock_session.get.return_value = mock_response
+
+    solver = AltSolver(session=mock_session)
+    result = solver.get_captcha("https://example.test/captcha", timeout=15)
+
+    assert result == {"challenge": "abc"}
+    mock_session.get.assert_called_once_with(
+        "https://example.test/captcha", timeout=15
+    )
+
+
+def test_alt_solver_get_captcha_raises_on_non_200() -> None:
+    """Raise RuntimeError when the CAPTCHA endpoint returns non-200."""
+    mock_session = MagicMock()
+    mock_response = MagicMock()
+    mock_response.status_code = 503
+    mock_session.get.return_value = mock_response
+
+    solver = AltSolver(session=mock_session)
+
+    with pytest.raises(RuntimeError, match="503"):
+        solver.get_captcha("https://example.test/captcha")
+
+
+def test_main_solves_captcha_only_for_captcha_required_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Solve ALTCHA dynamically only when target.captcha_required is True."""
+    monkeypatch.setattr(
+        check_slots, "BASE_API_URL", "https://example.test/slots"
+    )
+    monkeypatch.setattr(check_slots, "TELEGRAM_TOKEN", "tg-token")
+    monkeypatch.setattr(check_slots, "TELEGRAM_CHAT_ID", "chat-id")
+    monkeypatch.setattr(
+        check_slots, "CAPTCHA_API_URL", "https://example.test/captcha"
+    )
+
+    mock_session = MagicMock()
+    slot_response = MagicMock()
+    slot_response.status_code = 200
+    slot_response.json.return_value = {"availableDays": []}
+    mock_session.get.return_value = slot_response
+
+    with (
+        patch("check_slots.requests.Session", return_value=mock_session),
+        patch.object(
+            AltSolver, "get_captcha", return_value={"challenge": "c"}
+        ) as mock_get_captcha,
+        patch.object(
+            AltSolver, "solve_captcha", return_value="solved-token"
+        ) as mock_solve_captcha,
+    ):
+        check_slots.main()
+
+    mock_get_captcha.assert_called_once_with(
+        "https://example.test/captcha", timeout=15
+    )
+    mock_solve_captcha.assert_called_once_with({"challenge": "c"})
+
+    called_urls = [call.args[0] for call in mock_session.get.call_args_list]
+    assert called_urls[0] == "https://stadt.muenchen.de"
+    assert "captchaToken=" not in called_urls[1]
+    assert "captchaToken=solved-token" in called_urls[2]
+
+
+def test_main_skips_target_when_captcha_cannot_be_solved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Skip querying the slot API for a target if AltSolver returns None."""
+    monkeypatch.setattr(
+        check_slots, "BASE_API_URL", "https://example.test/slots"
+    )
+    monkeypatch.setattr(check_slots, "TELEGRAM_TOKEN", "tg-token")
+    monkeypatch.setattr(check_slots, "TELEGRAM_CHAT_ID", "chat-id")
+
+    mock_session = MagicMock()
+    slot_response = MagicMock()
+    slot_response.status_code = 200
+    slot_response.json.return_value = {"availableDays": []}
+    mock_session.get.return_value = slot_response
+
+    with (
+        patch("check_slots.requests.Session", return_value=mock_session),
+        patch.object(
+            AltSolver, "get_captcha", return_value={"challenge": "c"}
+        ),
+        patch.object(AltSolver, "solve_captcha", return_value=None),
+    ):
+        check_slots.main()
+
+    called_urls = [call.args[0] for call in mock_session.get.call_args_list]
+    assert len(called_urls) == 2
+    assert called_urls[0] == "https://stadt.muenchen.de"
+    assert "officeIds=10471" in called_urls[1]

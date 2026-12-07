@@ -1,5 +1,9 @@
+import base64
+import hashlib
+import json
 import os
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -20,7 +24,10 @@ BOOKING_URL_ID_PASSPORT = os.environ.get(
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 TARGET_BEFORE_DATE = os.environ.get("TARGET_BEFORE_DATE", "2027-01-27")
-CAPTCHA_TOKEN = os.environ.get("CAPTCHA_TOKEN")
+CAPTCHA_API_URL = os.environ.get(
+    "CAPTCHA_API_URL",
+    "https://www48.muenchen.de/buergeransicht/api/citizen/captcha-details/",
+)
 
 HEADERS = {
     "User-Agent": (
@@ -179,6 +186,121 @@ def extract_earlier_dates(data: dict[str, Any]) -> list[str]:
     ]
 
 
+class AltSolver:
+    """Solver for ALTCHA proof-of-work challenges.
+
+    :param session: Optional requests session used for fetching challenges
+    :type session: requests.Session or None
+    """
+
+    def __init__(self, session: requests.Session | None = None) -> None:
+        """Initialize the solver with an optional HTTP session.
+
+        :param session: Optional requests session to reuse headers and cookies
+        :type session: requests.Session or None
+        :return: None
+        :rtype: None
+        """
+        self.session = session
+
+    def get_captcha(self, api_url: str, **kwargs: Any) -> dict[str, Any]:
+        """Fetch a challenge payload from the given API URL.
+
+        Sends an HTTP GET request to ``api_url`` using the configured session
+        if available or ``requests.get`` otherwise, validates that the status
+        code is 200, and returns the decoded JSON payload.
+
+        :param api_url: Endpoint URL returning the ALTCHA challenge JSON
+        :type api_url: str
+        :param kwargs: Optional keyword arguments forwarded to the GET request
+        :type kwargs: Any
+        :return: Parsed challenge dictionary
+        :rtype: dict[str, Any]
+        :raises RuntimeError: If the API returns a non-200 status code
+        """
+        getter = self.session.get if self.session is not None else requests.get
+        response = getter(api_url, **kwargs)
+
+        if response.status_code != 200:
+            raise RuntimeError(
+                f"API returned non-200 status code: {response.status_code}"
+            )
+
+        return response.json()
+
+    def hash_challenge(self, salt: str, number: int, algorithm: str) -> str:
+        """Compute the hexadecimal digest of ``salt + str(number)``.
+
+        Normalizes the algorithm name by lowercasing it and removing hyphens
+        before computing the digest with ``hashlib``.
+
+        :param salt: Challenge salt string
+        :type salt: str
+        :param number: Candidate integer appended to the salt
+        :type number: int
+        :param algorithm: Hash algorithm name such as ``"SHA-256"``
+        :type algorithm: str
+        :return: Hex-encoded digest
+        :rtype: str
+        """
+        normalized_algorithm = algorithm.lower().replace("-", "")
+        payload = f"{salt}{number}".encode("utf-8")
+        return hashlib.new(normalized_algorithm, payload).hexdigest()
+
+    def encode_solution(self, solution: dict[str, Any]) -> str:
+        """Encode a solution dictionary as a compact Base64 JSON string.
+
+        Serializes ``solution`` without extra whitespace and Base64-encodes
+        the resulting UTF-8 bytes.
+
+        :param solution: Solution payload dictionary
+        :type solution: dict[str, Any]
+        :return: Base64-encoded JSON string
+        :rtype: str
+        """
+        raw = json.dumps(solution, separators=(",", ":")).encode("utf-8")
+        return base64.b64encode(raw).decode("utf-8")
+
+    def solve_captcha(self, captcha: dict[str, Any]) -> str | None:
+        """Brute-force the proof-of-work number for an ALTCHA challenge.
+
+        Iterates from ``0`` through ``captcha["maxnumber"]`` inclusive, hashing
+        ``salt + number`` with the requested algorithm until the digest matches
+        ``captcha["challenge"]``. Returns the Base64-encoded solution payload
+        or ``None`` if no matching number is found.
+
+        :param captcha: Challenge dictionary with ``algorithm``, ``challenge``,
+            ``signature``, ``salt``, and ``maxnumber``
+        :type captcha: dict[str, Any]
+        :return: Base64-encoded solution string, or ``None`` if unsolved
+        :rtype: str or None
+        """
+        algorithm: str = captcha["algorithm"]
+        challenge: str = captcha["challenge"]
+        signature: str = captcha["signature"]
+        salt: str = captcha["salt"]
+        max_number: int = captcha["maxnumber"]
+
+        start_time = time.perf_counter()
+
+        for number in range(0, max_number + 1):
+            digest = self.hash_challenge(salt, number, algorithm)
+
+            if digest == challenge:
+                elapsed_ms = int((time.perf_counter() - start_time) * 1000)
+                solution = {
+                    "algorithm": algorithm,
+                    "challenge": challenge,
+                    "number": number,
+                    "salt": salt,
+                    "signature": signature,
+                    "took": elapsed_ms,
+                }
+                return self.encode_solution(solution)
+
+        return None
+
+
 def main() -> None:
     """Check every configured appointment target and send matching alerts.
 
@@ -196,22 +318,29 @@ def main() -> None:
 
     session = requests.Session()
     session.headers.update(HEADERS)
+    solver = AltSolver(session=session)
 
     try:
         session.get("https://stadt.muenchen.de", timeout=15)
 
         for target in APPOINTMENT_TARGETS:
-            if target.captcha_required and not CAPTCHA_TOKEN:
-                print(
-                    f"Skipping {target.name}: CAPTCHA_TOKEN is not available."
-                )
-                continue
+            captcha_token: str | None = None
+            if target.captcha_required:
+                try:
+                    captcha = solver.get_captcha(CAPTCHA_API_URL, timeout=15)
+                except RuntimeError as error:
+                    print(f"Skipping {target.name}: {error}")
+                    continue
+                captcha_token = solver.solve_captcha(captcha)
+                if not captcha_token:
+                    print(f"Skipping {target.name}: failed to solve CAPTCHA.")
+                    continue
             api_url = build_api_url(
                 BASE_API_URL,
                 target,
                 start_date,
                 end_date,
-                captcha_token=CAPTCHA_TOKEN,
+                captcha_token=captcha_token,
             )
             response = session.get(api_url, timeout=15)
             print(f"{target.name} HTTP Status: {response.status_code}")
