@@ -89,6 +89,7 @@ APPOINTMENT_TARGETS = (
         service_counts=(1,),
         booking_url=BOOKING_URL,
         captcha_required=True,
+        enabled=False,
     ),
     AppointmentTarget(
         name="Personalausweis and Reisepass",
@@ -97,7 +98,7 @@ APPOINTMENT_TARGETS = (
         service_counts=(1, 1),
         booking_url=BOOKING_URL_ID_PASSPORT,
         captcha_required=True,
-        enabled=False,
+        enabled=True,
     ),
 )
 
