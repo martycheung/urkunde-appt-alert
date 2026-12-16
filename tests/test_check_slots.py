@@ -229,6 +229,7 @@ def test_main_solves_captcha_only_for_captcha_required_targets(
     )
     monkeypatch.setattr(check_slots, "TELEGRAM_TOKEN", "tg-token")
     monkeypatch.setattr(check_slots, "TELEGRAM_CHAT_ID", "chat-id")
+    monkeypatch.setattr(check_slots, "START_DATE", "2026-12-17")
     monkeypatch.setattr(
         check_slots, "CAPTCHA_API_URL", "https://example.test/captcha"
     )
@@ -290,6 +291,7 @@ def test_main_solves_captcha_only_for_captcha_required_targets(
     assert called_urls[0] == "https://stadt.muenchen.de"
     assert "captchaToken=" not in called_urls[1]
     assert "captchaToken=verified-token" in called_urls[2]
+    assert "startDate=2026-12-17" in called_urls[2]
 
 
 def test_main_skips_disabled_targets(
