@@ -23,7 +23,7 @@ BOOKING_URL_ID_PASSPORT = os.environ.get(
 )
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
-START_DATE = os.environ.get("START_DATE") or "2026-12-17"
+START_DATE = os.environ.get("START_DATE", "2026-12-17")
 TARGET_BEFORE_DATE = os.environ.get("TARGET_BEFORE_DATE", "2027-01-27")
 CAPTCHA_API_URL = os.environ.get(
     "CAPTCHA_API_URL",
