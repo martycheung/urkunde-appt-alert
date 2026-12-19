@@ -1,0 +1,50 @@
+name: Check Passport Application Status
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: passport-status-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-passport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Restore last observed state
+        uses: actions/cache/restore@v4
+        with:
+          path: .passport-state
+          key: passport-status-v1-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            passport-status-v1-${{ github.ref_name }}-
+
+      - name: Check passport status
+        env:
+          PASSPORT_APPLICATION_CODE: ${{ secrets.PASSPORT_APPLICATION_CODE }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python check_passport_status.py
+
+      - name: Save observed state
+        uses: actions/cache/save@v4
+        with:
+          path: .passport-state
+          key: passport-status-v1-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
