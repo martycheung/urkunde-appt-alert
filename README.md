@@ -17,7 +17,8 @@ In **Settings → Secrets and variables → Actions → New repository secret**,
 - `TELEGRAM_TOKEN` and `TELEGRAM_CHAT_ID`: reuse the appointment checker's secrets.
 
 The checker uses the same public API, passport prefix validation, and status values
-as Munich's `mpdz-passverfolgung` widget. It alerts on the first successful result,
+as Munich's `mpdz-passverfolgung` widget. It alerts on the first check, including
+maintenance or errors, the first successful result,
 application status changes (including in process and ready for collection), and
 service recovery after an observed outage. Three consecutive failed checks produce
 one warning. Failed requests are never classified as an application status.

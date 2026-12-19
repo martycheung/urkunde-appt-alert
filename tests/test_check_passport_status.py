@@ -56,7 +56,7 @@ def test_outage_recovery_and_completion_deduplication():
     state = {}
     for count in range(1, 5):
         state, messages = checker.transition(state, "unavailable", None)
-        assert bool(messages) is (count == 3)
+        assert bool(messages) is (count in {1, 3})
     state, messages = checker.transition(state, "available", "IN_BEARBEITUNG")
     assert len(messages) == 2
     state, messages = checker.transition(state, "available", "IN_BEARBEITUNG")
@@ -73,6 +73,19 @@ def test_recovery_with_same_status_still_alerts():
     assert state["status"] == "IN_BEARBEITUNG"
     _, messages = checker.transition(state, "available", "IN_BEARBEITUNG")
     assert messages == ["The passport status service is responding again."]
+
+
+@pytest.mark.parametrize("availability,status", [
+    ("unavailable", None),
+    ("error", None),
+    ("available", "IN_BEARBEITUNG"),
+    ("available", "BEREIT_ZUR_ABHOLUNG"),
+])
+def test_first_observation_always_alerts_then_identical_check_is_quiet(availability, status):
+    state, messages = checker.transition({}, availability, status)
+    assert len(messages) == 1
+    _, messages = checker.transition(state, availability, status)
+    assert messages == []
 
 
 def test_failed_alert_does_not_advance_state(tmp_path, monkeypatch, capsys):
