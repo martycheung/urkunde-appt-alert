@@ -17,11 +17,10 @@ In **Settings → Secrets and variables → Actions → New repository secret**,
 - `TELEGRAM_TOKEN` and `TELEGRAM_CHAT_ID`: reuse the appointment checker's secrets.
 
 The checker uses the same public API, passport prefix validation, and status values
-as Munich's `mpdz-passverfolgung` widget. It alerts on the first check, including
-maintenance or errors, the first successful result,
-application status changes (including in process and ready for collection), and
-service recovery after an observed outage. Three consecutive failed checks produce
-one warning. Failed requests are never classified as an application status.
+as Munich's `mpdz-passverfolgung` widget. It alerts on the first successful status
+check and whenever the application status changes. During an outage, it keeps the
+last known status so it can compare that with the next successful result. Outages
+and service recovery are silent.
 The API is checked directly: the information page itself can load during maintenance.
 
 Only availability, a status enum and a failure count are saved in an Actions cache.
@@ -31,8 +30,8 @@ to detect later delivery/collection changes; disable the workflow when no longer
 Cache expiry/eviction may cause another initial alert. If you change application codes,
 delete the `passport-status-v1-` caches in Actions so the new application starts fresh.
 
-No live application lookup has been tested without your code. Unexpected API formats
-produce the failure warning instead of guessing a status. To run locally, export the
+No live application lookup has been tested without your code. The workflow logs
+failed checks, including unexpected API formats. To run locally, export the
 three secrets in your shell and run `venv/bin/python check_passport_status.py`.
 
 Tests: `venv/bin/python -m pytest tests/test_check_passport_status.py`.

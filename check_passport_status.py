@@ -66,23 +66,7 @@ def transition(previous, availability, status):
     failed = availability != "available"
     failures = previous.get("failures", 0) + 1 if failed else 0
     state.update(availability=availability, failures=failures)
-    if failed:
-        if previous.get("availability") is None:
-            messages.append(
-                "First passport check: the service is currently unavailable "
-                "(possibly maintenance)."
-                if availability == "unavailable" else
-                "First passport check: a network error or unexpected response "
-                "prevented checking your application status."
-            )
-        elif failures == 3:
-            messages.append(
-                "Passport checker: three consecutive checks failed. The service may "
-                "be under maintenance, unavailable, or returning an unexpected response."
-            )
-    else:
-        if previous.get("availability") in {"unavailable", "error"}:
-            messages.append("The passport status service is responding again.")
+    if not failed:
         if status != previous.get("status"):
             messages.append(STATUS_MESSAGES[status])
         state["status"] = status

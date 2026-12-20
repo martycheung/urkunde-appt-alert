@@ -56,9 +56,11 @@ def test_outage_recovery_and_completion_deduplication():
     state = {}
     for count in range(1, 5):
         state, messages = checker.transition(state, "unavailable", None)
-        assert bool(messages) is (count in {1, 3})
+        assert messages == []
+        assert state["failures"] == count
     state, messages = checker.transition(state, "available", "IN_BEARBEITUNG")
-    assert len(messages) == 2
+    assert messages == [checker.STATUS_MESSAGES["IN_BEARBEITUNG"]]
+    assert state["failures"] == 0
     state, messages = checker.transition(state, "available", "IN_BEARBEITUNG")
     assert messages == []
     state, messages = checker.transition(state, "available", "BEREIT_ZUR_ABHOLUNG")
@@ -67,24 +69,22 @@ def test_outage_recovery_and_completion_deduplication():
     assert messages == []
 
 
-def test_recovery_with_same_status_still_alerts():
+@pytest.mark.parametrize("status", ["IN_BEARBEITUNG", "BEREIT_ZUR_ABHOLUNG"])
+def test_recovery_alerts_only_if_status_changed(status):
     state = {"availability": "available", "status": "IN_BEARBEITUNG"}
-    state, _ = checker.transition(state, "error", None)
+    state, messages = checker.transition(state, "error", None)
     assert state["status"] == "IN_BEARBEITUNG"
-    _, messages = checker.transition(state, "available", "IN_BEARBEITUNG")
-    assert messages == ["The passport status service is responding again."]
+    assert messages == []
+    _, messages = checker.transition(state, "available", status)
+    expected = [] if status == "IN_BEARBEITUNG" else [checker.STATUS_MESSAGES[status]]
+    assert messages == expected
 
 
-@pytest.mark.parametrize("availability,status", [
-    ("unavailable", None),
-    ("error", None),
-    ("available", "IN_BEARBEITUNG"),
-    ("available", "BEREIT_ZUR_ABHOLUNG"),
-])
-def test_first_observation_always_alerts_then_identical_check_is_quiet(availability, status):
-    state, messages = checker.transition({}, availability, status)
+@pytest.mark.parametrize("status", ["IN_BEARBEITUNG", "BEREIT_ZUR_ABHOLUNG"])
+def test_first_status_alerts_then_identical_check_is_quiet(status):
+    state, messages = checker.transition({}, "available", status)
     assert len(messages) == 1
-    _, messages = checker.transition(state, availability, status)
+    _, messages = checker.transition(state, "available", status)
     assert messages == []
 
 
